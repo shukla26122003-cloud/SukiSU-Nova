@@ -230,6 +230,28 @@ ifeq ($(KSU_MULTI_MANAGER),0)
 ccflags-y += -DKSU_SINGLE_MANAGER
 endif
 
+# Naymar SU package lock: only KSU_PACKAGE_NAME can become manager. This turns
+# off the signature fallback that crowns any package signed with the expected
+# key. Set KSU_PACKAGE_LOCK=0 to allow repackaged (renamed) managers again.
+KSU_PACKAGE_LOCK ?= 1
+$(info -- KernelSU package lock: $(KSU_PACKAGE_LOCK))
+ifeq ($(KSU_PACKAGE_LOCK),1)
+ccflags-y += -DKSU_PACKAGE_LOCK
+endif
+
+# Naymar SU signature lock: refuse to build with the upstream SukiSU Nova key,
+# otherwise the stock SukiSU Nova manager would match. Get your own values with
+# scripts/sign_info.py. KSU_ALLOW_NOVA_KEY=1 overrides (testing only).
+KSU_NOVA_EXPECTED_HASH := 947ae944f3de4ed4c21a7e4f7953ecf351bfa2b36239da37a34111ad29993eef
+ifneq ($(KSU_ALLOW_NOVA_KEY),1)
+ifeq ($(KSU_EXPECTED_HASH),$(KSU_NOVA_EXPECTED_HASH))
+$(error KSU_EXPECTED_HASH is still the SukiSU Nova key. Pass KSU_EXPECTED_SIZE/KSU_EXPECTED_HASH from scripts/sign_info.py)
+endif
+endif
+ifneq ($(shell printf '%s' '$(KSU_EXPECTED_HASH)' | grep -Ecx '[0-9a-f]{64}'),1)
+$(error KSU_EXPECTED_HASH must be 64 lowercase hex characters)
+endif
+
 ccflags-y += -DKSU_PACKAGE_NAME=\"$(KSU_PACKAGE_NAME)\"
 ccflags-y += -DEXPECTED_SIZE=$(KSU_EXPECTED_SIZE)
 ccflags-y += -DEXPECTED_HASH=\"$(KSU_EXPECTED_HASH)\"

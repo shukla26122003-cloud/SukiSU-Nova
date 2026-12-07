@@ -251,6 +251,10 @@ bool ksu_sig_fallback_registered(void)
 
 void __init ksu_sig_fallback_init(void)
 {
+#ifdef KSU_PACKAGE_LOCK
+    pr_info("sig_fallback: disabled by package lock, only " KSU_PACKAGE_NAME " can be manager\n");
+    return;
+#endif
     ksu_sig_fallback_register(fb_crown_by_signature);
 }
 
