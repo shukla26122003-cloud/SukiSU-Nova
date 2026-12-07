@@ -1,0 +1,147 @@
+# Builds the Naymar SU manager on GitHub-hosted runners.
+#
+# The upstream manager.yml / ksud.yml / ci.yml expect SukiSU Nova's self-hosted
+# runner (/ci volume, /opt/kpm-tools, Gitea mirror), so they do not run on a
+# GitHub fork. This workflow is self-contained.
+#
+# Required repository secrets (Settings > Secrets and variables > Actions):
+#   KEYSTORE           base64 of your .jks   (base64 -w0 naymar.jks)
+#   KEYSTORE_PASSWORD
+#   KEY_ALIAS
+#   KEY_PASSWORD
+name: Naymar SU Manager
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [naymar-su]
+    paths-ignore: ['docs/**', 'website/**', '**.md']
+
+permissions:
+  contents: read
+
+jobs:
+  ksud:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: true
+      matrix:
+        target: [aarch64-linux-android, armv7-linux-androideabi, x86_64-linux-android]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # build.rs derives the version from git history
+
+      - name: Install NDK
+        run: |
+          set -eux
+          NDK_VERSION=$(sed -n 's/^ndk *= *"\(.*\)"/\1/p' manager/gradle/libs.versions.toml)
+          test -n "$NDK_VERSION"
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;${NDK_VERSION}" > /dev/null
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/${NDK_VERSION}" >> "$GITHUB_ENV"
+
+      - name: Rust target
+        run: rustup target add ${{ matrix.target }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+
+      - name: Build ksud
+        run: |
+          set -eux
+          source .github/scripts/setup-rust-build.sh "${{ matrix.target }}" 26
+          cargo build --target "$TRIPLE" --release --manifest-path ./userspace/ksud/Cargo.toml
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ksud-${{ matrix.target }}
+          path: target/${{ matrix.target }}/release/ksud
+          if-no-files-found: error
+
+  manager:
+    needs: ksud
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ./manager
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Install SDK components
+        run: |
+          set -eux
+          NDK_VERSION=$(sed -n 's/^ndk *= *"\(.*\)"/\1/p' gradle/libs.versions.toml)
+          # compileSdk / build-tools are fetched by AGP on demand.
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;${NDK_VERSION}" > /dev/null
+
+      - name: Write signing key
+        env:
+          KEYSTORE: ${{ secrets.KEYSTORE }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          set -eu
+          # The kernel only accepts a manager signed with your key, so refuse to
+          # build without it instead of producing an APK the kernel will reject.
+          if [ -z "$KEYSTORE" ] || [ -z "$KEYSTORE_PASSWORD" ] || [ -z "$KEY_ALIAS" ] || [ -z "$KEY_PASSWORD" ]; then
+            echo "::error::Set KEYSTORE, KEYSTORE_PASSWORD, KEY_ALIAS and KEY_PASSWORD secrets"
+            exit 1
+          fi
+          printf '%s' "$KEYSTORE" | base64 -d > key.jks
+          {
+            echo
+            echo "KEYSTORE_FILE=key.jks"
+            echo "KEYSTORE_PASSWORD=$KEYSTORE_PASSWORD"
+            echo "KEY_ALIAS=$KEY_ALIAS"
+            echo "KEY_PASSWORD=$KEY_PASSWORD"
+          } >> gradle.properties
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: ksud-*
+          path: ${{ github.workspace }}/artifacts
+
+      - name: Copy ksud to jniLibs
+        run: |
+          set -eux
+          for pair in aarch64-linux-android:arm64-v8a armv7-linux-androideabi:armeabi-v7a x86_64-linux-android:x86_64; do
+            triple=${pair%%:*}; abi=${pair##*:}
+            mkdir -p "app/src/main/jniLibs/$abi"
+            cp -f "../artifacts/ksud-$triple/ksud" "app/src/main/jniLibs/$abi/libksud.so"
+          done
+
+      - name: Build
+        run: ./gradlew assembleRelease
+
+      - name: Kernel signature values
+        run: |
+          set -eu
+          apk=$(find app/build/outputs/apk/release -name '*.apk' | head -n 1)
+          test -n "$apk"
+          echo "APK: $apk"
+          values=$(python3 ../scripts/sign_info.py "$apk")
+          echo "$values"
+          {
+            echo '### Kernel build values'
+            echo '```'
+            echo "KSU_PACKAGE_NAME=com.naymar.su"
+            echo "$values"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: NaymarSU-manager
+          path: manager/app/build/outputs/apk/release/*.apk
+          if-no-files-found: error
