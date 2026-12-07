@@ -48,6 +48,9 @@ static __u32 dynamic_manager_count;
 
 bool ksu_manager_enabled(void)
 {
+#ifdef KSU_SINGLE_MANAGER
+    return false;
+#endif
     return READ_ONCE(dynamic_manager_enabled);
 }
 
@@ -148,6 +151,15 @@ void ksu_dynamic_manager_load(void)
     ssize_t read;
     unsigned int i;
 
+#ifdef KSU_SINGLE_MANAGER
+    /* Ignore any saved .dynamic_managers file: one manager only. */
+    write_lock(&dynamic_manager_lock);
+    WRITE_ONCE(dynamic_manager_enabled, false);
+    dynamic_manager_count = 0;
+    clear_managers_locked();
+    write_unlock(&dynamic_manager_lock);
+    return;
+#endif
     state = kzalloc(sizeof(*state), GFP_KERNEL);
     if (!state)
         return;
@@ -193,6 +205,13 @@ int ksu_dynamic_manager_set(struct ksu_manager_cmd *cmd)
     uid_t package_uid = KSU_INVALID_APPID;
     int ret = 0;
 
+#ifdef KSU_SINGLE_MANAGER
+    (void)entry;
+    (void)i;
+    (void)package_uid;
+    (void)ret;
+    return -EOPNOTSUPP;
+#endif
     if (!cmd || cmd->count > KSU_MAX_DYNAMIC_MANAGERS || cmd->enabled > 1)
         return -EINVAL;
 

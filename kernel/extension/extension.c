@@ -589,8 +589,12 @@ void __init ksu_extension_register_all(void)
         pr_err("extension: failed to register cpu_spoof\n");
     if (ksu_register_extension_handler(&umount_paths_handler))
         pr_err("extension: failed to register umount_paths\n");
+#ifndef KSU_SINGLE_MANAGER
     if (ksu_register_extension_handler(&dynamic_manager_handler))
         pr_err("extension: failed to register dynamic_manager\n");
+#else
+    (void)dynamic_manager_handler;
+#endif
     if (ksu_register_extension_handler(&susfs_handler))
         pr_err("extension: failed to register susfs\n");
     if (ksu_register_extension_handler(&version_spoof_handler))
