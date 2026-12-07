@@ -92,13 +92,18 @@ jobs:
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
           set -eu
-          # The kernel only accepts a manager signed with your key, so refuse to
-          # build without it instead of producing an APK the kernel will reject.
           if [ -z "$KEYSTORE" ] || [ -z "$KEYSTORE_PASSWORD" ] || [ -z "$KEY_ALIAS" ] || [ -z "$KEY_PASSWORD" ]; then
-            echo "::error::Set KEYSTORE, KEYSTORE_PASSWORD, KEY_ALIAS and KEY_PASSWORD secrets"
-            exit 1
+            # No secrets: sign with a throwaway key made for this run only. The
+            # APK installs and runs, but its signature changes every run, so a
+            # kernel built for it only accepts this exact build.
+            echo "::warning::KEYSTORE secrets not set, signing with a TEMPORARY key"
+            KEYSTORE_PASSWORD=$(openssl rand -hex 16); KEY_PASSWORD=$KEYSTORE_PASSWORD; KEY_ALIAS=temp
+            keytool -genkeypair -keystore key.jks -storepass "$KEYSTORE_PASSWORD" -keypass "$KEY_PASSWORD" \
+              -alias "$KEY_ALIAS" -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Naymar SU temp" > /dev/null
+            echo "NAYMAR_TEMP_KEY=1" >> "$GITHUB_ENV"
+          else
+            printf '%s' "$KEYSTORE" | base64 -d > key.jks
           fi
-          printf '%s' "$KEYSTORE" | base64 -d > key.jks
           {
             echo
             echo "KEYSTORE_FILE=key.jks"
@@ -134,6 +139,9 @@ jobs:
           echo "$values"
           {
             echo '### Kernel build values'
+            if [ "${NAYMAR_TEMP_KEY:-}" = 1 ]; then
+              echo '> **Temporary key.** These values match only this APK. Add the KEYSTORE secrets for a stable key.'
+            fi
             echo '```'
             echo "KSU_PACKAGE_NAME=com.naymar.su"
             echo "$values"
